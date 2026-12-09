@@ -128,10 +128,16 @@ impl Service {
     fn execute(&mut self, request: Request) -> Result<serde_json::Value> {
         use serde_json::json;
         Ok(match request {
-            Request::Hello { version: VERSION } => json!({
-                "version": VERSION, "generation": self.generation,
-                "adapter": self.adapter.name(), "capabilities": self.adapter.capabilities()?,
-            }),
+            Request::Hello { version: VERSION } => {
+                let caps = self
+                    .adapter
+                    .capabilities()
+                    .inspect_err(|_| self.handles.clear())?;
+                json!({
+                    "version": VERSION, "generation": self.generation,
+                    "adapter": self.adapter.name(), "capabilities": caps,
+                })
+            }
             Request::Hello { .. } => {
                 return Err(Fault::new(
                     "incompatible_version",

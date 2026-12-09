@@ -3,21 +3,28 @@ use crate::{
     x11::X11,
 };
 use fs2::FileExt;
-use nix::unistd::{geteuid, setsid};
+use nix::{
+    errno::Errno,
+    fcntl::{SpliceFFlags, splice},
+    poll::{PollFd, PollFlags, poll},
+    unistd::{geteuid, setsid},
+};
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-        process::CommandExt,
+    os::{
+        fd::AsFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -27,6 +34,7 @@ use std::{
 };
 
 const MAX_CONNECTIONS: usize = 16;
+const ACCEPTED: u8 = 1;
 
 pub fn nonce() -> io::Result<String> {
     let mut bytes = [0; 16];
@@ -110,14 +118,29 @@ fn desktop_environment(command: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+fn accepted(path: &Path) -> io::Result<UnixStream> {
+    let mut connection = UnixStream::connect(path)?;
+    connection.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut marker = [0];
+    connection.read_exact(&mut marker)?;
+    if marker[0] != ACCEPTED {
+        return Err(io::Error::other("incompatible server socket transport"));
+    }
+    connection.set_read_timeout(None)?;
+    Ok(connection)
+}
+
 fn connect(path: &Path) -> io::Result<UnixStream> {
     fn attempt(path: &Path) -> io::Result<Option<UnixStream>> {
-        match UnixStream::connect(path) {
+        match accepted(path) {
             Ok(connection) => Ok(Some(connection)),
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
                 ) =>
             {
                 Ok(None)
@@ -136,18 +159,28 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
 
     let mut command = Command::new(env::current_exe()?);
     desktop_environment(&mut command)?;
-    let mut child = command
+    command
         .arg("_serve")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(3);
+    let mut next_retry = Instant::now() + Duration::from_millis(100);
     while Instant::now() < deadline {
-        // Reap losing launches. A winner detaches and outlives this relay.
-        let _ = child.try_wait();
         if let Some(connection) = attempt(path)? {
             return Ok(connection);
+        }
+        // A simultaneous start may lose the lock to a daemon whose socket
+        // closed at the idle boundary. Try again after it releases the lock.
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                break;
+            }
+            if Instant::now() >= next_retry {
+                child = command.spawn()?;
+                next_retry = Instant::now() + Duration::from_millis(100);
+            }
         }
         thread::sleep(Duration::from_millis(25));
     }
@@ -271,6 +304,9 @@ pub fn serve() -> io::Result<()> {
             Ok((mut stream, _)) => {
                 stream.set_nonblocking(false)?;
                 stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+                if stream.write_all(&[ACCEPTED]).is_err() {
+                    continue;
+                }
                 let mut current = live.lock().expect("connection count");
                 if current.count == MAX_CONNECTIONS {
                     // Bound the accept loop even if an overloaded peer cannot read.
@@ -313,49 +349,143 @@ pub fn run(command: Option<OsString>) -> Option<io::Result<()>> {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq, Eq)]
 struct StreamTarget {
     argv: Vec<String>,
     xauthority: Option<String>,
 }
 
-pub fn stream(handle: &str, input: bool) -> io::Result<()> {
-    // A stream must resolve against the running generation. A missing daemon
-    // cannot authorize a handle that a previous generation issued.
-    let mut socket = UnixStream::connect(runtime()?.join("control.sock"))?;
-    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut responses = BufReader::new(socket.try_clone()?);
-    for request in [
-        serde_json::json!({"op":"hello", "version":1}),
-        serde_json::json!({"op":"_stream", "handle":handle, "input":input}),
-    ] {
-        serde_json::to_writer(&mut socket, &request)?;
-        socket.write_all(b"\n")?;
-        let mut response = String::new();
-        (&mut responses).take(16384).read_line(&mut response)?;
-        let mut value: serde_json::Value = serde_json::from_str(&response)?;
-        if let Some(error) = value.get("error") {
-            return Err(io::Error::other(error.to_string()));
+struct Bridge(Child);
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn exchange(
+    socket: &mut BufReader<UnixStream>,
+    request: serde_json::Value,
+) -> io::Result<serde_json::Value> {
+    serde_json::to_writer(&mut *socket.get_mut(), &request)?;
+    socket.get_mut().write_all(b"\n")?;
+    let mut response = String::new();
+    socket.take(16384).read_line(&mut response)?;
+    let mut value: serde_json::Value = serde_json::from_str(&response)?;
+    if let Some(error) = value.get("error") {
+        return Err(io::Error::other(error.to_string()));
+    }
+    Ok(value["ok"].take())
+}
+
+fn bridge_hello(output: &mut ChildStdout) -> io::Result<[u8; 36]> {
+    // The pinned bridge emits Hello after subscribing to window destruction.
+    // Read only that fixed-size message before allowing any output to escape.
+    let mut hello = [0; 36];
+    let mut read = 0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while read < hello.len() {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        if remaining == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "bridge handshake timed out",
+            ));
         }
-        if request["op"] == "_stream" {
-            let target: StreamTarget = serde_json::from_value(value["ok"].take())?;
-            drop(responses);
-            drop(socket);
-            let (program, args) = target
-                .argv
-                .split_first()
-                .ok_or_else(|| io::Error::other("missing bridge executable"))?;
-            let mut command = Command::new(program);
-            match target.xauthority {
-                Some(path) => {
-                    command.env("XAUTHORITY", path);
-                }
-                None => {
-                    command.env_remove("XAUTHORITY");
-                }
+        let mut fds = [PollFd::new(output.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut fds, remaining as u16) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "bridge handshake timed out",
+                ));
             }
-            return Err(command.args(args).exec());
+            Ok(_) => {}
+            Err(Errno::EINTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+        match output.read(&mut hello[read..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "bridge closed before Hello",
+                ));
+            }
+            Ok(count) => read += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
-    Err(io::Error::other("missing stream target"))
+    if hello[..16] != *b"SEAM\x01\x00\x01\x00\x04\x00\x00\x00\x00\x00\x00\x00"
+        || hello[16..24] == [0; 8]
+        || hello[24..32] != [0; 8]
+    {
+        return Err(io::Error::other("incompatible x11-bridge Hello"));
+    }
+    Ok(hello)
+}
+
+fn forward_bridge(output: &mut ChildStdout, stdout: &mut io::StdoutLock<'_>) -> io::Result<()> {
+    loop {
+        // SSH stdout supports splice. Keep full frames out of userspace here.
+        match splice(
+            &*output,
+            None,
+            &*stdout,
+            None,
+            1024 * 1024,
+            SpliceFFlags::empty(),
+        ) {
+            Ok(0) => return Ok(()),
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(Errno::EINVAL | Errno::ENOSYS) => return relay_bytes(output, stdout),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+pub fn stream(handle: &str, input: bool) -> io::Result<()> {
+    // A missing daemon cannot authorize a handle from an older generation.
+    let socket = accepted(&runtime()?.join("control.sock"))?;
+    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut socket = BufReader::new(socket);
+    exchange(&mut socket, serde_json::json!({"op":"hello", "version":1}))?;
+    let request = serde_json::json!({"op":"_stream", "handle":handle, "input":input});
+    let target: StreamTarget = serde_json::from_value(exchange(&mut socket, request.clone())?)?;
+    let (program, args) = target
+        .argv
+        .split_first()
+        .ok_or_else(|| io::Error::other("missing bridge executable"))?;
+    let mut command = Command::new(program);
+    match &target.xauthority {
+        Some(path) => {
+            command.env("XAUTHORITY", path);
+        }
+        None => {
+            command.env_remove("XAUTHORITY");
+        }
+    }
+    let mut bridge = Bridge(command.args(args).stdout(Stdio::piped()).spawn()?);
+    let mut output = bridge.0.stdout.take().expect("piped bridge stdout");
+    let hello = bridge_hello(&mut output)?;
+
+    // A destroyed or recycled XID invalidates the handle before the consumer
+    // sees the new stream. The bridge now owns destruction detection itself.
+    let current: StreamTarget = serde_json::from_value(exchange(&mut socket, request)?)?;
+    if current != target {
+        return Err(io::Error::other("stream target changed during attach"));
+    }
+    drop(socket);
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&hello)?;
+    stdout.flush()?;
+    forward_bridge(&mut output, &mut stdout)?;
+    if bridge.0.wait()?.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("x11-bridge stream failed"))
+    }
 }

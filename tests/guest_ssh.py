@@ -146,15 +146,37 @@ def main():
         surviving = [w for w in snapshot(upgraded) if w["title"] == "Launchpad-Fixture"]
         assert len(surviving) == 1, surviving
         current = surviving[0]["handle"]
-        assert success(upgraded, "resolve_attach", handle=current)["argv"][0].endswith("-v2")
-        assert success(upgraded, "close", handle=current) == {"accepted": True}
-        deadline = time.monotonic() + 3
-        while any(w["handle"] == current for w in snapshot(upgraded)):
-            assert time.monotonic() < deadline, "X11 window ignored close"
-            time.sleep(0.05)
+        target = success(upgraded, "resolve_attach", handle=current)
+        assert target["argv"][0].endswith("-v2")
+        check_attach_invalidation(upgraded, current, target["argv"])
         assert request(upgraded, "close", handle=current)["error"]["code"] == "stale_handle"
 
     print("SSH reconnect, real bridge stream, user isolation, idle exit and close passed")
+
+
+def check_attach_invalidation(control, handle, argv):
+    gate = Path("/home/launchpad/hold-bridge-hello")
+    gate.touch()
+    with subprocess.Popen(
+        ssh("launchpad", argv),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as pending:
+        try:
+            deadline = time.monotonic() + 3
+            while not gate.with_suffix(".ready").exists():
+                assert time.monotonic() < deadline, "bridge did not reach the handshake gate"
+                time.sleep(0.02)
+            assert success(control, "close", handle=handle) == {"accepted": True}
+            while any(w["handle"] == handle for w in snapshot(control)):
+                assert time.monotonic() < deadline, "X11 window ignored close"
+                time.sleep(0.02)
+            gate.unlink()
+            out, err = pending.communicate(timeout=5)
+            assert pending.returncode == 1 and out == b"" and b"stale_handle" in err, (out, err)
+        finally:
+            gate.unlink(missing_ok=True)
+            if pending.poll() is None:
+                pending.kill()
 
 
 def check_stream(process):

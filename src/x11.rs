@@ -138,21 +138,13 @@ impl Adapter for X11 {
 
     fn capabilities(&mut self) -> Result<Vec<&'static str>> {
         let bridge_available = self.bridge_available();
-        let desktop = self.desktop()?;
-        let mut caps = vec!["snapshot", "close"];
-        if bridge_available {
-            caps.push("list_apps");
-            if desktop.extension(b"X-Resource")? {
-                caps.push("launch");
-            }
-            if desktop.extension(b"Composite")? && desktop.extension(b"DAMAGE")? {
-                caps.push("resolve_attach");
-                if desktop.extension(b"XTEST")? {
-                    caps.push("input");
-                }
-            }
+        let result = self
+            .desktop()
+            .and_then(|desktop| desktop.capabilities(bridge_available));
+        if result.is_err() {
+            self.desktop = None;
         }
-        Ok(caps)
+        result
     }
 
     fn apps(&mut self) -> Result<Vec<App>> {
@@ -296,6 +288,23 @@ impl Desktop {
             .reply()
             .map(|reply| reply.present)
             .map_err(|_| DISPLAY)
+    }
+
+    fn capabilities(&self, bridge_available: bool) -> Result<Vec<&'static str>> {
+        let mut caps = vec!["snapshot", "close"];
+        if bridge_available {
+            caps.push("list_apps");
+            if self.extension(b"X-Resource")? {
+                caps.push("launch");
+            }
+            if self.extension(b"Composite")? && self.extension(b"DAMAGE")? {
+                caps.push("resolve_attach");
+                if self.extension(b"XTEST")? {
+                    caps.push("input");
+                }
+            }
+        }
+        Ok(caps)
     }
 
     fn read_destroyed(&self) -> XResult<()> {

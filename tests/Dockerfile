@@ -13,5 +13,5 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src ./src
 RUN cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets \
     && cargo build --locked
-COPY tests/guest-ssh.sh tests/guest_ssh.py ./tests/
+COPY tests/guest-ssh.sh tests/guest_ssh.py tests/bridge-gate.py ./tests/
 CMD ["bash","tests/guest-ssh.sh"]
