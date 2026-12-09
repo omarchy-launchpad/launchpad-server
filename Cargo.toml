@@ -1,0 +1,9 @@
+[package]
+name = "launchpad-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Per-user Linux guest server for Omarchy Launchpad"
+license = "MIT"
+repository = "https://github.com/omarchy-launchpad/launchpad-server"
+publish = false
