@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ARG BRIDGE_REV=4bc0f360a11a11f435c3f281403140e6b94c3d2f
-RUN cargo install --locked --git https://github.com/omarchy-launchpad/x11-bridge.git \
+RUN cargo install --locked --git https://github.com/omsubsys/x11-bridge.git \
     --rev "$BRIDGE_REV" --root /opt/bridge --bin x11-bridge-agent x11-bridge-agent
 
 WORKDIR /work

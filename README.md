@@ -1,18 +1,18 @@
-# Launchpad server
+# omsubsys server
 
-[![CI and release](https://github.com/omarchy-launchpad/launchpad-server/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omarchy-launchpad/launchpad-server/actions/workflows/ci.yml)
+[![CI and release](https://github.com/omsubsys/server/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omsubsys/server/actions/workflows/ci.yml)
 
-Launchpad server is the per-user Linux control service for [Omarchy Launchpad](https://github.com/omarchy-launchpad/omarchy-remote-launchpad). It lists desktop apps, opens or reuses their X11 windows, assigns window handles, and requests window closure. It uses [x11-bridge](https://github.com/omarchy-launchpad/x11-bridge) for app discovery and launch, and the existing bridge protocol for frames and input.
+The per-user Linux control service for [Omarchy Subsystem](https://github.com/omsubsys/omsubsys) lists desktop apps, opens or reuses their X11 windows, assigns window handles, and requests window closure. It uses [x11-bridge](https://github.com/omsubsys/x11-bridge) for app discovery and launch, and the existing bridge protocol for frames and input.
 
 ## Install and connect
 
-Install a versioned server binary under the guest account, for example at `~/.local/bin/launchpad-server-v0.1.0`. Install a compatible `x11-bridge-agent` at `~/.local/bin/x11-bridge-agent` or set `LAUNCHPAD_X11_BRIDGE` to its absolute UTF-8 path. The [SSH fixture](tests/Dockerfile) pins the tested bridge revision. The guest needs a local, authenticated X11 or Xwayland session. Bridge app launch needs XRes 1.2 and the desktop's GIO launcher. Capture needs Composite and Damage. Input additionally needs XTEST.
+Install a versioned server binary under the guest account, for example at `~/.local/bin/omsubsys-server-v0.1.0`. Install a compatible `x11-bridge-agent` at `~/.local/bin/x11-bridge-agent` or set `LAUNCHPAD_X11_BRIDGE` to its absolute UTF-8 path. The [SSH fixture](tests/Dockerfile) pins the tested bridge revision. The guest needs a local, authenticated X11 or Xwayland session. Bridge app launch needs XRes 1.2 and the desktop's GIO launcher. Capture needs Composite and Damage. Input additionally needs XTEST.
 
 Open a control connection through the guest's existing SSH login:
 
 ```sh
 printf '%s\n' '{"op":"hello","version":1}' '{"op":"snapshot"}' |
-  ssh -T user@guest '~/.local/bin/launchpad-server-v0.1.0 connect'
+  ssh -T user@guest '~/.local/bin/omsubsys-server-v0.1.0 connect'
 ```
 
 The first connection starts the server using the login process's `DISPLAY`, `XAUTHORITY` and desktop environment. Supply a local display such as `:0` or `:0.0`. If `DISPLAY` is unset, startup reads graphical session variables from the user's systemd manager. This fallback requires `timeout` and `systemd-run`. The daemon uses that environment until it exits. On a graphical session change, close control connections and let it expire before reconnecting with the new environment.
@@ -74,8 +74,8 @@ Install Rust with rustup. The repository pins the compiler version.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
-docker build -f tests/Dockerfile -t launchpad-server-e2e .
-docker run --rm --network none launchpad-server-e2e
+docker build -f tests/Dockerfile -t omsubsys-server-e2e .
+docker run --rm --network none omsubsys-server-e2e
 ```
 
 The fixture uses real SSH, Xvfb, the pinned bridge and two unprivileged users. It tests app launch, frame delivery, opt-in input, reconnect, idle restart, account isolation and window close.
@@ -84,13 +84,13 @@ The fixture uses real SSH, Xvfb, the pinned bridge and two unprivileged users. I
 
 CI builds static x86-64 and ARM64 binaries on native Linux runners. Pull requests and pushes to `main` produce smoke-tested archives and SHA-256 checksum files. Builds from `main` and version tags carry GitHub build attestations.
 
-To publish, update the version in `Cargo.toml` and `Cargo.lock`, land the change on `main`, and push the matching `v<version>` tag. CI verifies that the tag points to a commit on `main`, checks both archives and their provenance, and publishes them to [GitHub Releases](https://github.com/omarchy-launchpad/launchpad-server/releases).
+To publish, update the version in `Cargo.toml` and `Cargo.lock`, land the change on `main`, and push the matching `v<version>` tag. CI verifies that the tag points to a commit on `main`, checks both archives and their provenance, and publishes them to [GitHub Releases](https://github.com/omsubsys/server/releases).
 
 To verify a downloaded archive on Linux, run these commands from its directory. Use the ARM64 filename on ARM64.
 
 ```sh
-sha256sum --check launchpad-server-v0.1.0-linux-x86_64.tar.gz.sha256
-gh attestation verify launchpad-server-v0.1.0-linux-x86_64.tar.gz \
-  --repo omarchy-launchpad/launchpad-server \
-  --signer-workflow omarchy-launchpad/launchpad-server/.github/workflows/ci.yml
+sha256sum --check omsubsys-server-v0.1.0-linux-x86_64.tar.gz.sha256
+gh attestation verify omsubsys-server-v0.1.0-linux-x86_64.tar.gz \
+  --repo omsubsys/server \
+  --signer-workflow omsubsys/server/.github/workflows/ci.yml
 ```

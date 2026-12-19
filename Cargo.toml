@@ -1,11 +1,11 @@
 [package]
-name = "launchpad-server"
+name = "omsubsys-server"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Per-user Linux guest server for Omarchy Launchpad"
+description = "Per-user Linux guest server for Omarchy Subsystem"
 license = "MIT"
-repository = "https://github.com/omarchy-launchpad/launchpad-server"
+repository = "https://github.com/omsubsys/server"
 publish = false
 
 [dependencies]

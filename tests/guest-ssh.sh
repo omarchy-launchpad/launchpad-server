@@ -25,8 +25,8 @@ for user in launchpad guesttwo; do
     install -o "$user" -g "$user" -m 0600 /tmp/client.pub "$home/.ssh/authorized_keys"
     install -o "$user" -g "$user" /opt/bridge/bin/x11-bridge-agent "$home/.local/bin/x11-bridge-agent.real"
     install -o "$user" -g "$user" /work/tests/bridge-gate.py "$home/.local/bin/x11-bridge-agent"
-    install -o "$user" -g "$user" /work/target/debug/launchpad-server "$home/bin/launchpad-server-v1"
-    install -o "$user" -g "$user" /work/target/debug/launchpad-server "$home/bin/launchpad-server-v2"
+    install -o "$user" -g "$user" /work/target/debug/omsubsys-server "$home/bin/omsubsys-server-v1"
+    install -o "$user" -g "$user" /work/target/debug/omsubsys-server "$home/bin/omsubsys-server-v2"
     cat > "$home/.local/share/applications/fixture.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application

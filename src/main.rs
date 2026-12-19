@@ -8,7 +8,7 @@ mod x11;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "Usage: launchpad-server [connect | stream HANDLE [--input] | --help | --version]";
+    "Usage: omsubsys-server [connect | stream HANDLE [--input] | --help | --version]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     if args.next().is_none() {
         match command.as_deref().and_then(std::ffi::OsStr::to_str) {
             Some("--version" | "-V") => {
-                println!("launchpad-server {}", env!("CARGO_PKG_VERSION"));
+                println!("omsubsys-server {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             None | Some("--help" | "-h") => {
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
         }
         #[cfg(not(target_os = "linux"))]
         if command.as_deref() == Some(std::ffi::OsStr::new("connect")) {
-            eprintln!("launchpad-server: connect requires Linux");
+            eprintln!("omsubsys-server: connect requires Linux");
             return ExitCode::FAILURE;
         }
     }
@@ -58,7 +58,7 @@ fn finish(result: std::io::Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("launchpad-server: {error}");
+            eprintln!("omsubsys-server: {error}");
             ExitCode::FAILURE
         }
     }

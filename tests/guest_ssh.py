@@ -25,7 +25,7 @@ def relay(user="launchpad", display=99, version="v1"):
     with subprocess.Popen(
         ssh(user, [
             "env", f"DISPLAY=:{display}", f"XAUTHORITY=/home/{user}/.Xauthority",
-            "LAUNCHPAD_IDLE_SECONDS=2", f"/home/{user}/bin/launchpad-server-{version}",
+            "LAUNCHPAD_IDLE_SECONDS=2", f"/home/{user}/bin/omsubsys-server-{version}",
             "connect",
         ]),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,

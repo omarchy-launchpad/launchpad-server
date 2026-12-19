@@ -12,12 +12,12 @@ esac
 target=$1
 version=$(cargo metadata --locked --no-deps --format-version 1 |
   python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-name="launchpad-server-v${version}-linux-${arch}"
+name="omsubsys-server-v${version}-linux-${arch}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 cargo build --locked --release --target "$target" --target-dir target
-install -D -m 0755 "target/$target/release/launchpad-server" "$stage/$name/launchpad-server"
+install -D -m 0755 "target/$target/release/omsubsys-server" "$stage/$name/omsubsys-server"
 install -m 0644 README.md LICENSE "$stage/$name/"
 
 mkdir -p dist
